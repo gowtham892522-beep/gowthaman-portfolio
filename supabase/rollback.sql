@@ -1,0 +1,238 @@
+-- ============================================================================
+-- Gowthaman D Portfolio & Admin CMS — Complete Reverse-Order Rollback Reference
+-- ============================================================================
+-- WARNING: Statements below are intentionally commented out to prevent accidental
+-- destructive execution. Back up live data and storage objects BEFORE uncommenting
+-- and executing any section in Supabase SQL Editor.
+--
+-- Reverse-order dependency teardown:
+--   Section A: Rollback Migration 006 (policies restored before dropping deleted_at)
+--   Section B: Rollback Migration 005 (triggers, functions, tables, Realtime)
+--   Section C: Rollback Migration 004 (resume_settings columns & constraints)
+--   Section D: Rollback Migration 003 (seeded categories)
+--   Section E: Rollback Migration 002 (storage policies & buckets)
+--   Section F: Rollback Migration 001 (core tables, functions, triggers, Realtime)
+
+-- ----------------------------------------------------------------------------
+-- Section A: Rollback Migration 006
+-- ----------------------------------------------------------------------------
+-- 1. Remove professional_snapshots from Realtime and drop table
+-- DO $$
+-- BEGIN
+--   IF EXISTS (
+--     SELECT 1 FROM pg_publication_tables
+--     WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'professional_snapshots'
+--   ) THEN
+--     ALTER PUBLICATION supabase_realtime DROP TABLE public.professional_snapshots;
+--   END IF;
+-- END;
+-- $$;
+-- DROP TRIGGER IF EXISTS trg_snapshots_updated_at ON public.professional_snapshots;
+-- DROP TABLE IF EXISTS public.professional_snapshots CASCADE;
+--
+-- 2. Restore pre-006 public SELECT policies BEFORE dropping deleted_at / is_active
+--    so PostgreSQL does not reject DROP COLUMN due to RLS policy dependencies.
+-- DROP POLICY IF EXISTS "Public can read active published categories" ON public.categories;
+-- CREATE POLICY "Public can read active published categories"
+--   ON public.categories FOR SELECT TO anon, authenticated
+--   USING (is_active = true AND is_published = true);
+--
+-- DROP POLICY IF EXISTS "Public can read published experiences" ON public.experiences;
+-- CREATE POLICY "Public can read published experiences"
+--   ON public.experiences FOR SELECT TO anon, authenticated
+--   USING (is_published = true);
+--
+-- DROP POLICY IF EXISTS "Public can read published skills" ON public.skills;
+-- CREATE POLICY "Public can read published skills"
+--   ON public.skills FOR SELECT TO anon, authenticated
+--   USING (is_published = true);
+--
+-- DROP POLICY IF EXISTS "Public can read published education" ON public.education;
+-- CREATE POLICY "Public can read published education"
+--   ON public.education FOR SELECT TO anon, authenticated
+--   USING (is_published = true);
+--
+-- DROP POLICY IF EXISTS "Public can read published projects" ON public.projects;
+-- CREATE POLICY "Public can read published projects"
+--   ON public.projects FOR SELECT TO anon, authenticated
+--   USING (is_published = true);
+--
+-- DROP POLICY IF EXISTS "Public can read published certificates" ON public.certificates;
+-- CREATE POLICY "Public can read published certificates"
+--   ON public.certificates FOR SELECT TO anon, authenticated
+--   USING (is_published = true);
+--
+-- DROP POLICY IF EXISTS "Public can read published languages" ON public.languages;
+-- CREATE POLICY "Public can read published languages"
+--   ON public.languages FOR SELECT TO anon, authenticated
+--   USING (is_published = true);
+--
+-- DROP POLICY IF EXISTS "Public can read published custom contents" ON public.custom_contents;
+-- CREATE POLICY "Public can read published custom contents"
+--   ON public.custom_contents FOR SELECT TO anon, authenticated
+--   USING (is_published = true);
+--
+-- 3. Drop columns added in Migration 006
+-- ALTER TABLE public.profiles
+--   DROP COLUMN IF EXISTS about_heading,
+--   DROP COLUMN IF EXISTS about_intro,
+--   DROP COLUMN IF EXISTS about_paragraphs,
+--   DROP COLUMN IF EXISTS career_info;
+-- ALTER TABLE public.skills DROP COLUMN IF EXISTS is_active;
+-- ALTER TABLE public.projects
+--   DROP COLUMN IF EXISTS role,
+--   DROP COLUMN IF EXISTS duration;
+-- ALTER TABLE public.site_settings
+--   DROP COLUMN IF EXISTS phone,
+--   DROP COLUMN IF EXISTS linkedin_url,
+--   DROP COLUMN IF EXISTS location,
+--   DROP COLUMN IF EXISTS social_links,
+--   DROP COLUMN IF EXISTS show_category_directory,
+--   DROP COLUMN IF EXISTS show_resume_button;
+-- ALTER TABLE public.experiences DROP COLUMN IF EXISTS deleted_at;
+-- ALTER TABLE public.skills DROP COLUMN IF EXISTS deleted_at;
+-- ALTER TABLE public.education DROP COLUMN IF EXISTS deleted_at;
+-- ALTER TABLE public.projects DROP COLUMN IF EXISTS deleted_at;
+-- ALTER TABLE public.certificates DROP COLUMN IF EXISTS deleted_at;
+-- ALTER TABLE public.categories DROP COLUMN IF EXISTS deleted_at;
+-- ALTER TABLE public.languages DROP COLUMN IF EXISTS deleted_at;
+-- ALTER TABLE public.custom_contents DROP COLUMN IF EXISTS deleted_at;
+
+-- ----------------------------------------------------------------------------
+-- Section B: Rollback Migration 005
+-- ----------------------------------------------------------------------------
+-- DO $$
+-- DECLARE
+--   tbl TEXT;
+--   tables TEXT[] := ARRAY['contact_submissions', 'admin_security_settings'];
+-- BEGIN
+--   IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+--     FOREACH tbl IN ARRAY tables LOOP
+--       IF EXISTS (
+--         SELECT 1 FROM pg_publication_tables
+--         WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = tbl
+--       ) THEN
+--         EXECUTE format('ALTER PUBLICATION supabase_realtime DROP TABLE public.%I', tbl);
+--       END IF;
+--     END LOOP;
+--   END IF;
+-- END;
+-- $$;
+--
+-- DROP TRIGGER IF EXISTS trg_notify_admin_contact ON public.contact_submissions;
+-- DROP FUNCTION IF EXISTS public.notify_admin_on_contact_submission() CASCADE;
+-- DROP TRIGGER IF EXISTS trg_contact_rate_limit ON public.contact_submissions;
+-- DROP FUNCTION IF EXISTS public.enforce_contact_submission_rate_limit() CASCADE;
+-- DROP TRIGGER IF EXISTS trg_visitor_event_rate_limit ON public.visitor_events;
+-- DROP FUNCTION IF EXISTS public.enforce_visitor_event_rate_limit() CASCADE;
+--
+-- ALTER TABLE public.notifications DROP COLUMN IF EXISTS related_submission_id;
+-- DROP TABLE IF EXISTS public.contact_submissions CASCADE;
+-- DROP TABLE IF EXISTS public.visitor_events CASCADE;
+-- DROP TABLE IF EXISTS public.notification_preferences CASCADE;
+-- DROP TRIGGER IF EXISTS trg_admin_security_updated_at ON public.admin_security_settings;
+-- DROP TABLE IF EXISTS public.admin_security_settings CASCADE;
+--
+-- DROP FUNCTION IF EXISTS public.get_login_renewal_status() CASCADE;
+-- DROP FUNCTION IF EXISTS public.sync_password_renewal_reminders() CASCADE;
+-- DROP FUNCTION IF EXISTS public.record_password_change() CASCADE;
+-- DROP FUNCTION IF EXISTS public.validate_password_policy(TEXT) CASCADE;
+
+-- ----------------------------------------------------------------------------
+-- Section C: Rollback Migration 004
+-- ----------------------------------------------------------------------------
+-- Note: education.cgpa_label and education.current_semester are defined in 001
+-- for schema consistency with 003/imports; only revert resume_settings 004 additions here.
+-- ALTER TABLE public.resume_settings
+--   DROP CONSTRAINT IF EXISTS resume_settings_format_check,
+--   DROP CONSTRAINT IF EXISTS resume_settings_color_style_check,
+--   DROP CONSTRAINT IF EXISTS resume_settings_template_name_check;
+--
+-- UPDATE public.resume_settings
+-- SET template_name = 'Executive Classic'
+-- WHERE template_name IN ('Original PPT Template', 'Corporate Classic', 'ATS Professional', 'Modern Corporate');
+--
+-- ALTER TABLE public.resume_settings
+--   ALTER COLUMN template_name SET DEFAULT 'Executive Classic',
+--   ADD CONSTRAINT resume_settings_template_name_check
+--     CHECK (template_name IN ('Executive Classic', 'Modern Minimal', 'Compact ATS'));
+--
+-- ALTER TABLE public.resume_settings
+--   DROP COLUMN IF EXISTS color_style,
+--   DROP COLUMN IF EXISTS custom_primary_color,
+--   DROP COLUMN IF EXISTS custom_secondary_color,
+--   DROP COLUMN IF EXISTS include_photo,
+--   DROP COLUMN IF EXISTS resume_format;
+
+-- ----------------------------------------------------------------------------
+-- Section D: Rollback Migration 003 (Only if no content rows reference categories)
+-- ----------------------------------------------------------------------------
+-- DELETE FROM public.categories
+-- WHERE slug IN (
+--   'education', 'experience', 'internships', 'certifications', 'projects',
+--   'skills', 'achievements', 'training', 'volunteering', 'publications',
+--   'human-resources', 'management', 'business-analytics', 'finance',
+--   'software-and-tools', 'communication'
+-- );
+
+-- ----------------------------------------------------------------------------
+-- Section E: Rollback Migration 002 (Storage Policies & Buckets)
+-- ----------------------------------------------------------------------------
+-- WARNING: Permanently deletes uploaded storage objects and buckets!
+-- DROP POLICY IF EXISTS "Public read portfolio storage" ON storage.objects;
+-- DROP POLICY IF EXISTS "Admin read portfolio storage" ON storage.objects;
+-- DROP POLICY IF EXISTS "Admin upload portfolio storage" ON storage.objects;
+-- DROP POLICY IF EXISTS "Admin update portfolio storage" ON storage.objects;
+-- DROP POLICY IF EXISTS "Admin delete portfolio storage" ON storage.objects;
+-- DELETE FROM storage.objects
+--   WHERE bucket_id IN ('avatars', 'certificates', 'resumes', 'project-images', 'documents');
+-- DELETE FROM storage.buckets
+--   WHERE id IN ('avatars', 'certificates', 'resumes', 'project-images', 'documents');
+
+-- ----------------------------------------------------------------------------
+-- Section F: Full Schema Teardown (Migration 001 + Remaining Objects)
+-- ----------------------------------------------------------------------------
+-- DO $$
+-- DECLARE
+--   tbl TEXT;
+--   tables TEXT[] := ARRAY[
+--     'categories', 'profiles', 'experiences', 'skills', 'education',
+--     'projects', 'certificates', 'languages', 'custom_contents',
+--     'career_profiles', 'resume_settings', 'site_settings', 'notifications'
+--   ];
+-- BEGIN
+--   IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+--     FOREACH tbl IN ARRAY tables LOOP
+--       IF EXISTS (
+--         SELECT 1 FROM pg_publication_tables
+--         WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = tbl
+--       ) THEN
+--         EXECUTE format('ALTER PUBLICATION supabase_realtime DROP TABLE public.%I', tbl);
+--       END IF;
+--     END LOOP;
+--   END IF;
+-- END;
+-- $$;
+--
+-- DROP TABLE IF EXISTS
+--   public.contact_messages,
+--   public.activity_logs,
+--   public.notifications,
+--   public.site_settings,
+--   public.resume_settings,
+--   public.career_profiles,
+--   public.custom_contents,
+--   public.languages,
+--   public.certificates,
+--   public.projects,
+--   public.education,
+--   public.skills,
+--   public.experiences,
+--   public.profiles,
+--   public.categories,
+--   public.admin_owners
+-- CASCADE;
+--
+-- DROP FUNCTION IF EXISTS public.bootstrap_admin_owner() CASCADE;
+-- DROP FUNCTION IF EXISTS public.is_admin() CASCADE;
+-- DROP FUNCTION IF EXISTS public.set_updated_at() CASCADE;
