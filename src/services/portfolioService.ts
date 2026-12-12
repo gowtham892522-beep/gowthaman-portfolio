@@ -30,7 +30,11 @@ import type {
   NotificationPreferences,
   Profile,
   PublicPortfolioData,
+  VisitorCleanupExecutionResult,
+  VisitorCleanupMode,
   VisitorEvent,
+  VisitorRetentionSettings,
+  VisitorRetentionStatusSummary,
 } from '../types/portfolio';
 
 export type TrashableTable =
@@ -727,6 +731,67 @@ export async function adminFetchVisitorEvents(): Promise<VisitorEvent[]> {
     .limit(500);
   if (error) throw new Error(mapSupabaseError(error));
   return (data as VisitorEvent[]) ?? [];
+}
+
+export async function adminFetchVisitorRetentionStatus(): Promise<VisitorRetentionStatusSummary> {
+  if (resolveDataBackend() === 'local') {
+    return localPortfolioApi.getVisitorRetentionStatus();
+  }
+  const { data, error } = await supabase.rpc('admin_get_visitor_retention_status');
+  if (error || !data) throw new Error(mapSupabaseError(error));
+  return data as VisitorRetentionStatusSummary;
+}
+
+export async function adminUpdateVisitorRetention(
+  retentionDays: number,
+  autoCleanupEnabled: boolean
+): Promise<VisitorRetentionSettings> {
+  if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650) {
+    throw new Error('Retention period must be between 1 and 3650 days.');
+  }
+  if (resolveDataBackend() === 'local') {
+    return localPortfolioApi.updateVisitorRetentionSettings(retentionDays, autoCleanupEnabled);
+  }
+  const { data, error } = await supabase.rpc('admin_update_visitor_retention', {
+    p_retention_days: retentionDays,
+    p_auto_cleanup_enabled: autoCleanupEnabled,
+  });
+  if (error || !data) throw new Error(mapSupabaseError(error));
+  return data as VisitorRetentionSettings;
+}
+
+export async function adminPreviewVisitorCleanup(
+  mode: VisitorCleanupMode,
+  days?: number,
+  beforeDateIso?: string
+): Promise<number> {
+  if (resolveDataBackend() === 'local') {
+    return localPortfolioApi.previewVisitorCleanup(mode, days, beforeDateIso);
+  }
+  const { data, error } = await supabase.rpc('admin_preview_visitor_cleanup', {
+    p_mode: mode,
+    p_days: mode === 'custom_days' ? days ?? null : null,
+    p_before_date: mode === 'custom_date' ? beforeDateIso ?? null : null,
+  });
+  if (error) throw new Error(mapSupabaseError(error));
+  return Number(data ?? 0);
+}
+
+export async function adminExecuteVisitorCleanup(
+  mode: VisitorCleanupMode,
+  days?: number,
+  beforeDateIso?: string
+): Promise<VisitorCleanupExecutionResult> {
+  if (resolveDataBackend() === 'local') {
+    return localPortfolioApi.executeVisitorCleanup(mode, days, beforeDateIso);
+  }
+  const { data, error } = await supabase.rpc('admin_execute_visitor_cleanup', {
+    p_mode: mode,
+    p_days: mode === 'custom_days' ? days ?? null : null,
+    p_before_date: mode === 'custom_date' ? beforeDateIso ?? null : null,
+  });
+  if (error || !data) throw new Error(mapSupabaseError(error));
+  return data as VisitorCleanupExecutionResult;
 }
 
 export async function adminFetchSecuritySettings(

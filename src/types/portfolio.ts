@@ -423,6 +423,50 @@ export interface VisitorEvent {
   visited_at: string;
 }
 
+export type VisitorCleanupMode = 'custom_days' | 'custom_date' | 'delete_all';
+
+export type VisitorCleanupExecutionType =
+  | 'scheduled'
+  | 'manual_retention'
+  | VisitorCleanupMode;
+
+export interface VisitorRetentionSettings {
+  id: string;
+  owner_user_id: string;
+  retention_days: number;
+  auto_cleanup_enabled: boolean;
+  last_cleanup_at: string | null;
+  last_cleanup_deleted_count: number;
+  last_cleanup_type: VisitorCleanupExecutionType | null;
+  updated_at: string;
+}
+
+export interface VisitorCleanupLog {
+  id: string;
+  owner_user_id: string | null;
+  execution_type: VisitorCleanupExecutionType;
+  deleted_count: number;
+  retention_days_applied: number | null;
+  cutoff_timestamp: string | null;
+  criteria_description: string;
+  executed_at: string;
+}
+
+export interface VisitorRetentionStatusSummary {
+  settings: VisitorRetentionSettings;
+  logs: VisitorCleanupLog[];
+  cron_scheduled: boolean;
+  cron_expression: string;
+  next_scheduled_run_at: string | null;
+}
+
+export interface VisitorCleanupExecutionResult {
+  deleted_count: number;
+  execution_type: VisitorCleanupMode;
+  criteria_description: string;
+  executed_at: string;
+}
+
 export interface AdminSecuritySettings {
   id: string;
   owner_user_id: string;

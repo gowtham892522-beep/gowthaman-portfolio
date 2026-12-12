@@ -27,7 +27,12 @@ import type {
   ResumeSettings,
   SiteSettings,
   Skill,
+  VisitorCleanupExecutionResult,
+  VisitorCleanupLog,
+  VisitorCleanupMode,
   VisitorEvent,
+  VisitorRetentionSettings,
+  VisitorRetentionStatusSummary,
 } from '../types/portfolio';
 
 const DB_STORAGE_KEY = 'gowthaman_local_cms_db_v1';
@@ -71,6 +76,8 @@ export interface LocalDbSchema {
   activity_logs: ActivityLog[];
   contact_submissions: ContactSubmission[];
   visitor_events: VisitorEvent[];
+  visitor_retention_settings?: VisitorRetentionSettings | null;
+  visitor_cleanup_logs?: VisitorCleanupLog[];
   admin_security_settings: AdminSecuritySettings | null;
   notification_preferences: NotificationPreferences;
 }
@@ -128,6 +135,17 @@ function createInitialDb(): LocalDbSchema {
     activity_logs: [],
     contact_submissions: [],
     visitor_events: [],
+    visitor_retention_settings: {
+      id: makeUuid(),
+      owner_user_id: LOCAL_OWNER_UID,
+      retention_days: 30,
+      auto_cleanup_enabled: true,
+      last_cleanup_at: null,
+      last_cleanup_deleted_count: 0,
+      last_cleanup_type: null,
+      updated_at: nowIso,
+    },
+    visitor_cleanup_logs: [],
     admin_security_settings: null,
     notification_preferences: {
       user_id: LOCAL_OWNER_UID,
@@ -570,4 +588,212 @@ export const localPortfolioApi = {
   exportBackup(): LocalDatabaseBackup {
     return buildLocalDatabaseBackup(readDb());
   },
+
+  getVisitorRetentionStatus(): VisitorRetentionStatusSummary {
+    const db = readDb();
+    const now = new Date();
+    const settings: VisitorRetentionSettings = db.visitor_retention_settings ?? {
+      id: makeUuid(),
+      owner_user_id: LOCAL_OWNER_UID,
+      retention_days: 30,
+      auto_cleanup_enabled: true,
+      last_cleanup_at: null,
+      last_cleanup_deleted_count: 0,
+      last_cleanup_type: null,
+      updated_at: now.toISOString(),
+    };
+    const nextRun = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 2, 15, 0));
+    if (nextRun.getTime() <= now.getTime()) {
+      nextRun.setUTCDate(nextRun.getUTCDate() + 1);
+    }
+    return {
+      settings,
+      logs: (db.visitor_cleanup_logs ?? []).slice(0, 15),
+      cron_scheduled: true,
+      cron_expression: '15 2 * * *',
+      next_scheduled_run_at: settings.auto_cleanup_enabled ? nextRun.toISOString() : null,
+    };
+  },
+
+  updateVisitorRetentionSettings(
+    retentionDays: number,
+    autoCleanupEnabled: boolean
+  ): VisitorRetentionSettings {
+    if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650) {
+      throw new Error('Retention period must be between 1 and 3650 days.');
+    }
+    const db = readDb();
+    const current = db.visitor_retention_settings;
+    const saved: VisitorRetentionSettings = {
+      id: current?.id || makeUuid(),
+      owner_user_id: LOCAL_OWNER_UID,
+      retention_days: retentionDays,
+      auto_cleanup_enabled: autoCleanupEnabled,
+      last_cleanup_at: current?.last_cleanup_at ?? null,
+      last_cleanup_deleted_count: current?.last_cleanup_deleted_count ?? 0,
+      last_cleanup_type: current?.last_cleanup_type ?? null,
+      updated_at: new Date().toISOString(),
+    };
+    db.visitor_retention_settings = saved;
+    writeDb(db);
+    return saved;
+  },
+
+  previewVisitorCleanup(
+    mode: VisitorCleanupMode,
+    days?: number,
+    beforeDateIso?: string
+  ): number {
+    const db = readDb();
+    const { cutoffMs } = resolveVisitorCleanupCutoff(mode, days, beforeDateIso);
+    if (mode === 'delete_all') {
+      return db.visitor_events.length;
+    }
+    return db.visitor_events.filter((ev) => new Date(ev.visited_at).getTime() < (cutoffMs ?? 0)).length;
+  },
+
+  executeVisitorCleanup(
+    mode: VisitorCleanupMode,
+    days?: number,
+    beforeDateIso?: string
+  ): VisitorCleanupExecutionResult {
+    const db = readDb();
+    const { cutoffIso, cutoffMs, criteriaDescription, appliedDays } = resolveVisitorCleanupCutoff(
+      mode,
+      days,
+      beforeDateIso
+    );
+    const beforeCount = db.visitor_events.length;
+    db.visitor_events =
+      mode === 'delete_all'
+        ? []
+        : db.visitor_events.filter((ev) => new Date(ev.visited_at).getTime() >= (cutoffMs ?? 0));
+    const deletedCount = beforeCount - db.visitor_events.length;
+    const nowIso = new Date().toISOString();
+
+    const logEntry: VisitorCleanupLog = {
+      id: makeUuid(),
+      owner_user_id: LOCAL_OWNER_UID,
+      execution_type: mode,
+      deleted_count: deletedCount,
+      retention_days_applied: appliedDays,
+      cutoff_timestamp: cutoffIso,
+      criteria_description: criteriaDescription,
+      executed_at: nowIso,
+    };
+    db.visitor_cleanup_logs = [logEntry, ...(db.visitor_cleanup_logs ?? [])].slice(0, 50);
+
+    const prev = this.getVisitorRetentionStatus().settings;
+    db.visitor_retention_settings = {
+      ...prev,
+      last_cleanup_at: nowIso,
+      last_cleanup_deleted_count: deletedCount,
+      last_cleanup_type: mode,
+      updated_at: nowIso,
+    };
+    writeDb(db);
+    return {
+      deleted_count: deletedCount,
+      execution_type: mode,
+      criteria_description: criteriaDescription,
+      executed_at: nowIso,
+    };
+  },
+
+  runScheduledRetentionCleanup(): { skipped: boolean; error?: boolean; reason?: string; deleted_count: number; retention_days: number } {
+    const db = readDb();
+    if (!db.visitor_retention_settings) {
+      return {
+        skipped: true,
+        error: true,
+        reason: 'Visitor retention configuration missing. Cleanup aborted.',
+        deleted_count: 0,
+        retention_days: 0,
+      };
+    }
+    const status = this.getVisitorRetentionStatus();
+    if (!status.settings.auto_cleanup_enabled) {
+      return { skipped: true, deleted_count: 0, retention_days: status.settings.retention_days };
+    }
+    const cutoffMs = Date.now() - status.settings.retention_days * 86_400_000;
+    const cutoffIso = new Date(cutoffMs).toISOString();
+    const beforeCount = db.visitor_events.length;
+    db.visitor_events = db.visitor_events.filter(
+      (ev) => new Date(ev.visited_at).getTime() >= cutoffMs
+    );
+    const deletedCount = beforeCount - db.visitor_events.length;
+    const nowIso = new Date().toISOString();
+
+    const logEntry: VisitorCleanupLog = {
+      id: makeUuid(),
+      owner_user_id: LOCAL_OWNER_UID,
+      execution_type: 'scheduled',
+      deleted_count: deletedCount,
+      retention_days_applied: status.settings.retention_days,
+      cutoff_timestamp: cutoffIso,
+      criteria_description: `Automatic scheduled cleanup older than ${status.settings.retention_days} day(s)`,
+      executed_at: nowIso,
+    };
+    db.visitor_cleanup_logs = [logEntry, ...(db.visitor_cleanup_logs ?? [])].slice(0, 50);
+    db.visitor_retention_settings = {
+      ...status.settings,
+      last_cleanup_at: nowIso,
+      last_cleanup_deleted_count: deletedCount,
+      last_cleanup_type: 'scheduled',
+      updated_at: nowIso,
+    };
+    writeDb(db);
+    return {
+      skipped: false,
+      deleted_count: deletedCount,
+      retention_days: status.settings.retention_days,
+    };
+  },
 };
+
+function resolveVisitorCleanupCutoff(
+  mode: VisitorCleanupMode,
+  days?: number,
+  beforeDateIso?: string
+): {
+  cutoffIso: string | null;
+  cutoffMs: number | null;
+  criteriaDescription: string;
+  appliedDays: number | null;
+} {
+  if (mode === 'custom_days') {
+    if (!days || !Number.isInteger(days) || days < 1 || days > 3650) {
+      throw new Error('Please provide a valid number of days (1 to 3650).');
+    }
+    const cutoffMs = Date.now() - days * 86_400_000;
+    const cutoffIso = new Date(cutoffMs).toISOString();
+    return {
+      cutoffIso,
+      cutoffMs,
+      criteriaDescription: `Deleted visitor records older than ${days} day(s)`,
+      appliedDays: days,
+    };
+  }
+  if (mode === 'custom_date') {
+    if (!beforeDateIso) {
+      throw new Error('Please select a valid cutoff date.');
+    }
+    const cutoffMs = new Date(beforeDateIso).getTime();
+    if (Number.isNaN(cutoffMs)) {
+      throw new Error('Invalid cutoff date.');
+    }
+    const cutoffIso = new Date(cutoffMs).toISOString();
+    return {
+      cutoffIso,
+      cutoffMs,
+      criteriaDescription: `Deleted visitor records recorded before ${new Date(cutoffMs).toLocaleDateString()}`,
+      appliedDays: null,
+    };
+  }
+  return {
+    cutoffIso: null,
+    cutoffMs: null,
+    criteriaDescription: 'Deleted all visitor analytics records',
+    appliedDays: null,
+  };
+}
