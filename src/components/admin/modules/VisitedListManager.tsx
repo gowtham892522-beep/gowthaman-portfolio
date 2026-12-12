@@ -79,6 +79,7 @@ export function VisitedListManager() {
   const [previewBusy, setPreviewBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [pendingDialog, setPendingDialog] = useState<PendingCleanupDialog | null>(null);
+  const [dialogError, setDialogError] = useState<string | null>(null);
   const [lastDeletionResult, setLastDeletionResult] = useState<VisitorCleanupExecutionResult | null>(
     null
   );
@@ -283,6 +284,7 @@ export function VisitedListManager() {
     }
 
     setPreviewBusy(true);
+    setDialogError(null);
     try {
       const previewCount = await adminPreviewVisitorCleanup(mode, daysArg, dateIsoArg);
       setPendingDialog({
@@ -302,6 +304,7 @@ export function VisitedListManager() {
   const handleConfirmCleanup = async () => {
     if (!pendingDialog || !isAdmin || deleting) return;
     setDeleting(true);
+    setDialogError(null);
     try {
       const res = await adminExecuteVisitorCleanup(
         pendingDialog.mode,
@@ -317,7 +320,9 @@ export function VisitedListManager() {
       });
       await load();
     } catch (err) {
-      await notify({ type: 'error', message: mapSupabaseError(err) });
+      const errMsg = mapSupabaseError(err);
+      setDialogError(errMsg);
+      await notify({ type: 'error', message: errMsg });
     } finally {
       setDeleting(false);
     }
@@ -862,7 +867,10 @@ export function VisitedListManager() {
         confirmDisabled={(pendingDialog?.previewCount ?? 0) === 0}
         onConfirm={() => void handleConfirmCleanup()}
         onCancel={() => {
-          if (!deleting) setPendingDialog(null);
+          if (!deleting) {
+            setPendingDialog(null);
+            setDialogError(null);
+          }
         }}
       >
         {pendingDialog && (
@@ -871,6 +879,12 @@ export function VisitedListManager() {
               <strong>Preview Count:</strong> {pendingDialog.previewCount} visitor record(s) |{' '}
               <strong>Criteria:</strong> {pendingDialog.criteriaText}
             </span>
+          </div>
+        )}
+        {dialogError && (
+          <div className="inline-banner banner-error" role="alert" style={{ marginTop: '0.5rem' }}>
+            <AlertTriangle size={16} />
+            <span>{dialogError}</span>
           </div>
         )}
       </ConfirmDialog>

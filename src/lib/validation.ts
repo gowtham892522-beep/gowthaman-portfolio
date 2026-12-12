@@ -114,10 +114,13 @@ export function formatDateRange(
 }
 
 export function mapSupabaseError(err: unknown): string {
+  if (err === null || err === undefined) {
+    return 'Database operation failed.';
+  }
   const msg =
     err instanceof Error
       ? err.message
-      : typeof err === 'object' && err !== null && 'message' in err
+      : typeof err === 'object' && 'message' in err
         ? String((err as { message: unknown }).message)
         : String(err);
 

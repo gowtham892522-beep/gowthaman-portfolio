@@ -666,7 +666,7 @@ export const localPortfolioApi = {
     const beforeCount = db.visitor_events.length;
     db.visitor_events =
       mode === 'delete_all'
-        ? []
+        ? db.visitor_events.filter((ev) => !ev.id)
         : db.visitor_events.filter((ev) => new Date(ev.visited_at).getTime() >= (cutoffMs ?? 0));
     const deletedCount = beforeCount - db.visitor_events.length;
     const nowIso = new Date().toISOString();

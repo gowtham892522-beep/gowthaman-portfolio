@@ -738,7 +738,8 @@ export async function adminFetchVisitorRetentionStatus(): Promise<VisitorRetenti
     return localPortfolioApi.getVisitorRetentionStatus();
   }
   const { data, error } = await supabase.rpc('admin_get_visitor_retention_status');
-  if (error || !data) throw new Error(mapSupabaseError(error));
+  if (error) throw new Error(mapSupabaseError(error));
+  if (!data) throw new Error('Database operation failed.');
   return data as VisitorRetentionStatusSummary;
 }
 
@@ -756,7 +757,8 @@ export async function adminUpdateVisitorRetention(
     p_retention_days: retentionDays,
     p_auto_cleanup_enabled: autoCleanupEnabled,
   });
-  if (error || !data) throw new Error(mapSupabaseError(error));
+  if (error) throw new Error(mapSupabaseError(error));
+  if (!data) throw new Error('Database operation failed.');
   return data as VisitorRetentionSettings;
 }
 
@@ -790,8 +792,15 @@ export async function adminExecuteVisitorCleanup(
     p_days: mode === 'custom_days' ? days ?? null : null,
     p_before_date: mode === 'custom_date' ? beforeDateIso ?? null : null,
   });
-  if (error || !data) throw new Error(mapSupabaseError(error));
-  return data as VisitorCleanupExecutionResult;
+  if (error) throw new Error(mapSupabaseError(error));
+  if (!data || typeof data !== 'object' || typeof (data as VisitorCleanupExecutionResult).deleted_count !== 'number') {
+    throw new Error('Database operation failed.');
+  }
+  const result = data as VisitorCleanupExecutionResult;
+  return {
+    ...result,
+    deleted_count: Number(result.deleted_count),
+  };
 }
 
 export async function adminFetchSecuritySettings(
